@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>LLMTravelAgent</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 0; background: #0b1220; color: #e6e8ee; }
+    .wrap { max-width: 980px; margin: 0 auto; padding: 18px; }
+    .card { background: #121b2e; border: 1px solid #1f2a44; border-radius: 12px; overflow: hidden; }
+    .head { padding: 14px 16px; border-bottom: 1px solid #1f2a44; display: flex; justify-content: space-between; align-items: center; }
+    .title { font-weight: 650; }
+    .meta { font-size: 12px; opacity: 0.85; }
+    .chat { padding: 16px; height: 62vh; overflow: auto; }
+    .msg { margin: 10px 0; display: flex; }
+    .msg.user { justify-content: flex-end; }
+
+    .bubble {
+      max-width: 78%;
+      padding: 10px 12px;
+      border-radius: 12px;
+      line-height: 1.35;
+      white-space: normal; /* IMPORTANTE para markdown */
+      word-break: break-word;
+    }
+
+    .user .bubble { background: #2a3dff22; border: 1px solid #2a3dff55; }
+    .assistant .bubble { background: #ffffff10; border: 1px solid #ffffff1f; }
+
+    /* Markdown typography */
+    .bubble p { margin: 0 0 10px 0; }
+    .bubble p:last-child { margin-bottom: 0; }
+    .bubble ul, .bubble ol { margin: 8px 0 10px 22px; padding: 0; }
+    .bubble li { margin: 4px 0; }
+    .bubble h1, .bubble h2, .bubble h3 { margin: 10px 0 8px; line-height: 1.2; }
+    .bubble h1 { font-size: 20px; }
+    .bubble h2 { font-size: 18px; }
+    .bubble h3 { font-size: 16px; }
+    .bubble blockquote {
+      margin: 10px 0;
+      padding: 8px 10px;
+      border-left: 3px solid #2a3553;
+      background: #0b122080;
+      border-radius: 8px;
+    }
+
+    .bubble code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      font-size: 12px;
+      padding: 2px 6px;
+      border-radius: 8px;
+      background: #0b1220;
+      border: 1px solid #2a3553;
+    }
+
+    .bubble pre {
+      margin: 10px 0;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #0b1220;
+      border: 1px solid #2a3553;
+      overflow: auto;
+    }
+    .bubble pre code {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      font-size: 12px;
+      white-space: pre;
+    }
+
+    .bubble a { color: #9db0ff; text-decoration: underline; }
+
+    .sources { margin-top: 8px; font-size: 12px; opacity: 0.9; }
+
+    .foot { border-top: 1px solid #1f2a44; padding: 12px; display: flex; gap: 10px; }
+    textarea { flex: 1; min-height: 42px; max-height: 140px; resize: vertical; border-radius: 10px; border: 1px solid #2a3553; background: #0b1220; color: #e6e8ee; padding: 10px; }
+    button { border-radius: 10px; border: 1px solid #2a3553; background: #1b2742; color: #e6e8ee; padding: 10px 14px; cursor: pointer; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    #reset { min-width: 90px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="head">
+        <div class="title">LLMTravelAgent</div>
+        <div class="meta" id="meta"></div>
+      </div>
+
+      <div class="chat" id="chat"></div>
+
+      <div class="foot">
+        <button id="reset">Reset</button>
+        <textarea id="input" placeholder="Escribe tu consulta..."></textarea>
+        <button id="send">Enviar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Markdown + sanitizado -->
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.0.11/dist/purify.min.js"></script>
+
+<script>
+  const chatEl = document.getElementById("chat");
+  const inputEl = document.getElementById("input");
+  const sendBtn = document.getElementById("send");
+  const resetBtn = document.getElementById("reset");
+  const metaEl = document.getElementById("meta");
+
+  function newSessionId() {
+    return (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + "-" + Math.random().toString(16).slice(2));
+  }
+
+  function getSessionId() {
+    const key = "llmtravel_session_id";
+    let v = localStorage.getItem(key);
+    if (!v) {
+      v = newSessionId();
+      localStorage.setItem(key, v);
+    }
+    return v;
+  }
+
+  function setSessionId(v) {
+    localStorage.setItem("llmtravel_session_id", v);
+    metaEl.textContent = "session: " + v;
+  }
+
+  let sessionId = getSessionId();
+  setSessionId(sessionId);
+
+  // Configuración markdown
+  if (window.marked) {
+    marked.setOptions({
+      gfm: true,
+      breaks: true,      // respetar saltos de línea
+      headerIds: false,
+      mangle: false
+    });
+  }
+
+  function renderMarkdown(text) {
+    const src = (text || "").toString();
+    if (!window.marked) {
+      // Fallback seguro
+      return src.replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    const html = marked.parse(src);
+    // Sanitiza HTML resultante (evita XSS)
+    return window.DOMPurify ? DOMPurify.sanitize(html) : html;
+  }
+
+  function buildSourcesEl(sources) {
+    if (!sources || !sources.length) return null;
+    const s = document.createElement("div");
+    s.className = "sources";
+    const items = sources.map(x => {
+      const p = (x.page !== undefined && x.page !== null) ? ("p." + x.page) : "";
+      const sec = x.section ? (" · " + x.section) : "";
+      return (x.source || "fuente") + " " + p + sec;
+    }).join(" | ");
+    s.textContent = "Fuentes: " + items;
+    return s;
+  }
+
+  function setBubbleContent(bubble, text, sources) {
+    bubble.innerHTML = renderMarkdown(text || "");
+    const s = buildSourcesEl(sources);
+    if (s) bubble.appendChild(s);
+  }
+
+  function addMessage(role, text, sources) {
+    const row = document.createElement("div");
+    row.className = "msg " + role;
+
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+
+    setBubbleContent(bubble, text, sources);
+
+    row.appendChild(bubble);
+    chatEl.appendChild(row);
+    chatEl.scrollTop = chatEl.scrollHeight;
+    return row;
+  }
+
+  function setRowText(row, text, sources) {
+    const bubble = row.querySelector(".bubble");
+    if (!bubble) return;
+    setBubbleContent(bubble, text, sources);
+  }
+
+  async function resetConversation() {
+    const previousSessionId = sessionId;
+
+    try {
+      await fetch("/api/reset/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: previousSessionId })
+      });
+    } catch (e) {
+      // No se bloquea el reseteo por fallo de red.
+    }
+
+    chatEl.innerHTML = "";
+    addMessage("assistant", "Conversación reiniciada. Indica qué tipo de plan se quiere en Tenerife.");
+
+    sessionId = newSessionId();
+    setSessionId(sessionId);
+  }
+
+  async function sendMessage() {
+    const text = inputEl.value.trim();
+    if (!text) return;
+
+    inputEl.value = "";
+    addMessage("user", text);
+
+    const placeholder = addMessage("assistant", "Generando respuesta…");
+    sendBtn.disabled = true;
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 60000);
+
+    try {
+      const res = await fetch("/api/chat/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({ session_id: sessionId, message: text })
+      });
+
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (e) {
+        data = null;
+      }
+
+      if (!res.ok) {
+        const err = (data && data.error) ? data.error : ("HTTP " + res.status);
+        setRowText(placeholder, "Error: " + err);
+        return;
+      }
+
+      setRowText(placeholder, (data && data.answer) ? data.answer : "", (data && data.sources) ? data.sources : []);
+    } catch (e) {
+      const msg = (e && e.name === "AbortError")
+        ? "Tiempo de espera agotado. Se recomienda reintentar."
+        : "Error de red o servidor.";
+      setRowText(placeholder, msg);
+    } finally {
+      clearTimeout(timeoutId);
+      sendBtn.disabled = false;
+    }
+  }
+
+  resetBtn.addEventListener("click", resetConversation);
+  sendBtn.addEventListener("click", sendMessage);
+  inputEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+
+  addMessage("assistant", "Indica qué tipo de plan se quiere en Tenerife (monte, playa, ciudad, comida).");
+</script>
+</body>
+</html>
